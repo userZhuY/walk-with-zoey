@@ -1821,6 +1821,9 @@
         oauthRelayBaseUrl: 'https://www.workbuddy.cn/v2/as/genie-baas/oauth',
         publishableKey: 'wbpk_KCSF5i7Js7U0vcl24a6G0B_7bk8Euf3JX7RnaAzDfRxYMGwJlm5fq0w'
       };
+      // The cloud database's publishable key is bound to this exact origin.
+      // On a mirrored domain (e.g. GitHub Pages) show an honest fallback instead of a stuck loader.
+      const CLOUD_ORIGIN_OK = ['walk-with-zoey.app.workbuddy.host', 'localhost', '127.0.0.1'].includes(location.hostname);
       const BAD_WORDS = [
         'http://', 'https://', 'www.', 't.me/', 'weixin', 'wxid', '加微信', '加微', '加v',
         '代购', '刷单', '兼职', '博彩', '赌博', '棋牌', '贷款', '色情', '约炮', '免费领', '点击领取',
@@ -1954,6 +1957,21 @@
 
       async function loadNotes() {
         if (notesLoading) return;
+        if (!CLOUD_ORIGIN_OK) {
+          notesLoaded = true;
+          noteEmpty.remove();
+          renderNotes([{ id: 1, nickname: 'Zoey', content: 'hi, leave a little note for Zoey :)', color: 'pink', tilt: -3, created_at: '2026-12-25' }]);
+          noteStatus.className = 'note-status';
+          noteStatus.textContent = 'the shared wall lives on ';
+          const homeLink = document.createElement('a');
+          homeLink.href = 'https://walk-with-zoey.app.workbuddy.host/?sharecode=6FUVUXE5TD';
+          homeLink.textContent = "Zoey's home site ♡";
+          homeLink.target = '_blank';
+          homeLink.rel = 'noopener';
+          homeLink.style.cssText = 'color:inherit;text-decoration:underline;text-underline-offset:3px';
+          noteStatus.appendChild(homeLink);
+          return;
+        }
         if (!initCloud()) { whenCloudReady(loadNotes); return; }
         notesLoading = true;
         try {
@@ -1993,6 +2011,10 @@
         if (bad) { setNoteStatus(bad, 'error'); return; }
         if (recentCount() >= 3) {
           setNoteStatus('slow down a little — max 3 notes per minute :)', 'error');
+          return;
+        }
+        if (!CLOUD_ORIGIN_OK) {
+          setNoteStatus('to pin a note, please visit the original site ♡', 'error');
           return;
         }
         if (!initCloud()) {
@@ -2125,7 +2147,7 @@
       });
 
       // Start cloud SDK early so notes are ready when the visitor reaches the last act.
-      whenCloudReady(() => {});
+      if (CLOUD_ORIGIN_OK) whenCloudReady(() => {});
     })();
   </script>
 </body>
