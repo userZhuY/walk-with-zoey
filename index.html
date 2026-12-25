@@ -569,11 +569,29 @@
     }
     .note-empty {
       width: 100%;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 14px;
       text-align: center;
-      padding: 30px 0;
+      padding: 30px 12px;
       font-size: 22px;
-      color: rgba(255, 253, 245, .55);
+      color: rgba(255, 253, 245, .62);
+      line-height: 1.35;
     }
+    .note-empty-text { margin: 0; max-width: 640px; }
+    .note-retry {
+      font-family: var(--hand);
+      font-size: 22px;
+      color: var(--cream);
+      background: rgba(242, 169, 184, .16);
+      border: 1px solid rgba(242, 169, 184, .55);
+      border-radius: 999px;
+      padding: 8px 22px;
+      cursor: pointer;
+      transition: background .2s ease, transform .2s var(--ease-out);
+    }
+    .note-retry:hover { background: rgba(242, 169, 184, .3); transform: translateY(-1px); }
 
     .note-form {
       flex: 0 0 auto;
@@ -1122,7 +1140,7 @@
     </div>
   </div>
 
-  <script src="assets/workbuddy-cloud-sdk.js"></script>
+  <script src="assets/note-config.js"></script>
   <script>
     (() => {
       const stage = document.getElementById('stage');
@@ -1816,64 +1834,89 @@
         }
       });
 
-      /* ---------- Leave a note: cloud-backed sticky wall ---------- */
-      const CLOUD_CONFIG = {
-        endpoint: 'https://walk-with-zoey.app.workbuddy.host',
-        oauthRelayBaseUrl: 'https://www.workbuddy.cn/v2/as/genie-baas/oauth',
-        publishableKey: 'wbpk_KCSF5i7Js7U0vcl24a6G0B_7bk8Euf3JX7RnaAzDfRxYMGwJlm5fq0w'
-      };
-      // The cloud database's publishable key is bound to this exact origin.
-      // On a mirrored domain (e.g. GitHub Pages) show an honest fallback instead of a stuck loader.
-      const CLOUD_ORIGIN_OK = ['walk-with-zoey.app.workbuddy.host', 'localhost', '127.0.0.1'].includes(location.hostname);
+      /* ---------- Leave a note: Supabase-backed sticky wall ---------- */
+      // Connection values live in assets/note-config.js (Project URL + anon key).
+      const NOTE_DB = Object.assign({ url: '', anonKey: '' }, window.ZOEY_NOTE_DB || {});
+      const NOTE_TABLE = 'notes';
+      const NOTE_SELECT = 'id,nickname,message,created_at';
       const BAD_WORDS = [
         'http://', 'https://', 'www.', 't.me/', 'weixin', 'wxid', '加微信', '加微', '加v',
         '代购', '刷单', '兼职', '博彩', '赌博', '棋牌', '贷款', '色情', '约炮', '免费领', '点击领取',
         'fuck', 'shit', 'bitch', 'porn', 'casino', 'viagra', '傻逼', '妈的', '操你'
       ];
       const NOTE_COLORS = ['pink', 'cream', 'green'];
-      let cloud = null;
-      let notesLoaded = false;
       let notesLoading = false;
-      let clientId = '';
+      let notesRequestId = 0;
 
-      function getClientId() {
-        try {
-          let id = localStorage.getItem('zoey_note_client_id');
-          if (!id) {
-            id = (crypto.randomUUID ? crypto.randomUUID() : ('v-' + Date.now() + '-' + Math.random().toString(36).slice(2)));
-            localStorage.setItem('zoey_note_client_id', id);
-          }
-          return id;
-        } catch (err) {
-          return 'v-' + Date.now() + '-' + Math.random().toString(36).slice(2);
-        }
+      function dbReady() {
+        const url = String(NOTE_DB.url || '').trim();
+        const key = String(NOTE_DB.anonKey || '').trim();
+        const https = /^https:\/\//i.test(url);
+        const local = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/.*)?$/i.test(url);
+        return !!(key && (https || local));
       }
-      clientId = getClientId();
 
       function setNoteStatus(msg, kind = '') {
         noteStatus.textContent = msg;
         noteStatus.className = 'note-status' + (kind ? ' is-' + kind : '');
       }
 
-      function initCloud() {
-        if (cloud || !window.WorkBuddyCloud) return !!cloud;
+      function showWallNotice(text, opts = {}) {
+        noteWall.innerHTML = '';
+        const box = document.createElement('div');
+        box.className = 'note-empty';
+        const line = document.createElement('p');
+        line.className = 'note-empty-text';
+        line.textContent = text;
+        box.appendChild(line);
+        if (opts.retry) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'note-retry';
+          btn.textContent = 'try again';
+          btn.addEventListener('click', loadNotes);
+          box.appendChild(btn);
+        }
+        noteWall.appendChild(box);
+      }
+
+      async function dbRequest(path, options = {}) {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 15000);
         try {
-          cloud = window.WorkBuddyCloud.createWorkBuddyCloud({
-            endpoint: CLOUD_CONFIG.endpoint,
-            oauthRelayBaseUrl: CLOUD_CONFIG.oauthRelayBaseUrl,
-            publishableKey: CLOUD_CONFIG.publishableKey
+          const res = await fetch(NOTE_DB.url.trim().replace(/\/+$/, '') + '/rest/v1/' + path, {
+            method: options.method || 'GET',
+            signal: ctrl.signal,
+            headers: Object.assign({
+              apikey: NOTE_DB.anonKey.trim(),
+              Authorization: 'Bearer ' + NOTE_DB.anonKey.trim(),
+              'Content-Type': 'application/json',
+              Accept: 'application/json'
+            }, options.headers || {}),
+            body: options.body ? JSON.stringify(options.body) : undefined
           });
-          return true;
-        } catch (err) {
-          return false;
+          const raw = await res.text();
+          let data = null;
+          if (raw) { try { data = JSON.parse(raw); } catch (err) { data = raw; } }
+          return { ok: res.ok, status: res.status, data };
+        } finally {
+          clearTimeout(timer);
         }
       }
-      function whenCloudReady(cb) {
-        if (initCloud()) return cb();
-        let tries = 0;
-        const timer = setInterval(() => {
-          if (initCloud() || ++tries > 60) { clearInterval(timer); cb(); }
-        }, 150);
+
+      function describeDbError(res) {
+        const d = res.data;
+        let msg = '';
+        if (d && typeof d === 'object') msg = d.message || d.error_description || d.hint || d.error || '';
+        else if (typeof d === 'string') msg = d.slice(0, 160);
+        return 'HTTP ' + res.status + (msg ? ' — ' + msg : '');
+      }
+
+      function friendlyError(err) {
+        if (!err) return 'unknown error.';
+        if (err.name === 'AbortError') return 'the request timed out.';
+        if (err.message === 'Failed to fetch' || err.name === 'TypeError') return 'network blocked or offline.';
+        return err.message || 'unknown error.';
       }
 
       function validateNote(text, nick) {
@@ -1920,17 +1963,24 @@
         for (let i = 0; i < str.length; i++) h = (h * 31 + str.charCodeAt(i)) | 0;
         return Math.abs(h);
       }
+      function normalizeRow(row) {
+        return {
+          id: row.id,
+          nickname: String(row.nickname || 'anonymous').slice(0, 40),
+          message: String(row.message || ''),
+          created_at: row.created_at || ''
+        };
+      }
       function makeSticky(note, isNew = false) {
         const el = document.createElement('article');
         el.className = 'sticky-note' + (isNew ? ' is-new' : '');
         el.dataset.id = String(note.id);
-        const color = NOTE_COLORS.includes(note.color) ? note.color : NOTE_COLORS[hashNum(String(note.id)) % 3];
-        const tilt = Number.isFinite(Number(note.tilt)) ? Number(note.tilt) : ((hashNum(String(note.id)) % 9) - 4);
-        el.dataset.color = color;
-        el.style.setProperty('--tilt', Math.max(-5, Math.min(5, tilt)).toFixed(1) + 'deg');
+        const seed = hashNum(String(note.id) + '|' + (note.nickname || ''));
+        el.dataset.color = NOTE_COLORS[seed % 3];
+        el.style.setProperty('--tilt', ((seed % 9) - 4).toFixed(1) + 'deg');
         const body = document.createElement('span');
         body.className = 'sticky-body';
-        body.textContent = note.content;
+        body.textContent = note.message;
         const foot = document.createElement('span');
         foot.className = 'sticky-foot';
         const who = document.createElement('span');
@@ -1947,10 +1997,7 @@
       function renderNotes(rows) {
         noteWall.innerHTML = '';
         if (!rows.length) {
-          const empty = document.createElement('div');
-          empty.className = 'note-empty';
-          empty.textContent = 'no notes yet, be the first :)';
-          noteWall.appendChild(empty);
+          showWallNotice('no notes yet — be the first to leave one :)');
           return;
         }
         rows.forEach(n => noteWall.appendChild(makeSticky(n)));
@@ -1958,40 +2005,29 @@
 
       async function loadNotes() {
         if (notesLoading) return;
-        if (!CLOUD_ORIGIN_OK) {
-          notesLoaded = true;
-          noteEmpty.remove();
-          renderNotes([{ id: 1, nickname: 'Zoey', content: 'hi, leave a little note for Zoey :)', color: 'pink', tilt: -3, created_at: '2026-12-25' }]);
-          noteStatus.className = 'note-status';
-          noteStatus.textContent = 'the shared wall lives on ';
-          const homeLink = document.createElement('a');
-          homeLink.href = 'https://walk-with-zoey.app.workbuddy.host/?sharecode=6FUVUXE5TD';
-          homeLink.textContent = "Zoey's home site ♡";
-          homeLink.target = '_blank';
-          homeLink.rel = 'noopener';
-          homeLink.style.cssText = 'color:inherit;text-decoration:underline;text-underline-offset:3px';
-          noteStatus.appendChild(homeLink);
+        const reqId = ++notesRequestId;
+        if (!dbReady()) {
+          showWallNotice('the note wall is not connected to a database yet — add the Supabase project URL and anon key in assets/note-config.js, then tap try again.', { retry: true });
+          setNoteStatus('note wall not connected: Supabase config is missing', 'error');
           return;
         }
-        if (!initCloud()) { whenCloudReady(loadNotes); return; }
         notesLoading = true;
+        showWallNotice('loading little notes...');
+        setNoteStatus('loading notes...');
         try {
-          const { data, error } = await cloud.database.from('notes')
-            .select('id, nickname, content, color, tilt, created_at')
-            .order('created_at', { ascending: false })
-            .limit(200);
-          if (error) throw error;
-          notesLoaded = true;
-          noteEmpty.remove();
-          renderNotes(data || []);
-          setNoteStatus('saved in the cloud · shared with every visitor');
+          const res = await dbRequest(NOTE_TABLE + '?select=' + NOTE_SELECT + '&order=created_at.desc&limit=200');
+          if (reqId !== notesRequestId) return;
+          if (!res.ok) throw new Error(describeDbError(res));
+          const rows = Array.isArray(res.data) ? res.data.map(normalizeRow) : [];
+          renderNotes(rows);
+          setNoteStatus('shared wall · saved in the cloud for every visitor');
         } catch (err) {
-          if (!notesLoaded) {
-            noteEmpty.textContent = 'could not reach the note wall — please refresh in a moment :(';
-          }
-          setNoteStatus('cloud unavailable right now, please try again later', 'error');
+          if (reqId !== notesRequestId) return;
+          const reason = friendlyError(err);
+          showWallNotice('could not load the note wall — ' + reason + ' Tap try again.', { retry: true });
+          setNoteStatus('could not load notes: ' + reason, 'error');
         } finally {
-          notesLoading = false;
+          if (reqId === notesRequestId) notesLoading = false;
         }
       }
 
@@ -2006,62 +2042,55 @@
 
       noteForm.addEventListener('submit', async (e) => {
         e.preventDefault();
-        const content = noteText.value.trim();
+        const message = noteText.value.trim();
         const nickname = (noteName.value.trim() || 'anonymous').slice(0, 40);
-        const bad = validateNote(content, nickname);
+        const bad = validateNote(message, nickname);
         if (bad) { setNoteStatus(bad, 'error'); return; }
         if (recentCount() >= 3) {
           setNoteStatus('slow down a little — max 3 notes per minute :)', 'error');
           return;
         }
-        if (!CLOUD_ORIGIN_OK) {
-          setNoteStatus('to pin a note, please visit the original site ♡', 'error');
-          return;
-        }
-        if (!initCloud()) {
-          setNoteStatus('cloud is still connecting, try again in a second :(', 'error');
-          whenCloudReady(() => setNoteStatus('cloud ready — you can pin your note now'));
+        if (!dbReady()) {
+          setNoteStatus('could not save: the note wall is not connected to a database yet', 'error');
           return;
         }
         pinBtn.disabled = true;
         setNoteStatus('pinning your note...');
         try {
-          const { data, error } = await cloud.database.from('notes').insert({
-            client_id: clientId,
-            nickname,
-            content,
-            color: NOTE_COLORS[Math.floor(Math.random() * NOTE_COLORS.length)],
-            tilt: Math.round((Math.random() * 8 - 4) * 10) / 10
-          }).select('id, nickname, content, color, tilt, created_at');
-          if (error) throw error;
-          const created = Array.isArray(data) ? data[0] : data;
-          if (!created) throw new Error('insert returned no row');
-          if (!notesLoaded) { noteEmpty.remove(); notesLoaded = true; }
-          const first = noteWall.querySelector('.note-empty');
-          if (first) first.remove();
-          const sticky = makeSticky(created, true);
+          const res = await dbRequest(NOTE_TABLE, {
+            method: 'POST',
+            headers: { Prefer: 'return=representation' },
+            body: { nickname, message }
+          });
+          if (!res.ok) throw new Error(describeDbError(res));
+          const row = Array.isArray(res.data) ? res.data[0] : res.data;
+          if (!row || row.id === undefined) throw new Error('the database did not return the saved note');
+          const notice = noteWall.querySelector('.note-empty');
+          if (notice) notice.remove();
+          const sticky = makeSticky(normalizeRow(row), true);
           noteWall.insertBefore(sticky, noteWall.firstChild);
           noteWall.scrollTop = 0;
           recordSubmit();
+          noteName.value = '';
           noteText.value = '';
           noteCount.textContent = '0 / 200';
-          setNoteStatus('pinned to Zoey’s wall ♡ (saved in the cloud)', 'ok');
+          setNoteStatus('pinned to Zoey’s wall ♡ saved in the cloud', 'ok');
         } catch (err) {
-          const msg = String(err && (err.message || err.code) || '');
-          if (msg.includes('42501') || msg.includes('check')) {
-            setNoteStatus('that note was blocked by the wall filter — no links or ads please :(', 'error');
+          const raw = String((err && err.message) || '');
+          if (/42501|row-level security|check constraint/i.test(raw)) {
+            setNoteStatus('that note was blocked by the wall filter — no links, ads or rude words please :(', 'error');
           } else {
-            setNoteStatus('could not save to cloud — please try again in a moment :(', 'error');
+            setNoteStatus('could not save your note: ' + friendlyError(err) + ' Please try again in a moment.', 'error');
           }
         } finally {
           pinBtn.disabled = false;
         }
       });
 
-      // Admin deletion is intentionally server-side only (no DELETE policy for visitors).
-      // Use WorkBuddy's cloud database manager to delete a row from public.notes by id,
-      // or ask the assistant to delete a specific note for you.
-      window.ZOEY_NOTES = { table: 'notes', reload: loadNotes };
+      // Visitors only have anon SELECT + INSERT (enforced by RLS).
+      // To remove a note, use the Supabase dashboard (Table editor → notes → delete row);
+      // the anon key has no UPDATE/DELETE policy so it cannot be abused from the page.
+      window.ZOEY_NOTES = { reload: loadNotes };
 
       /* ---------- Music: reference video's own track, off by default ---------- */
       let musicOn = false, bgmAvailable = true, fadeRaf = null;
@@ -2147,8 +2176,6 @@
         }
       });
 
-      // Start cloud SDK early so notes are ready when the visitor reaches the last act.
-      if (CLOUD_ORIGIN_OK) whenCloudReady(() => {});
     })();
   </script>
 </body>
